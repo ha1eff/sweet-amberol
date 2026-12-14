@@ -63,6 +63,12 @@
     <control>touch</control>
   </recommends>
   <releases>
+    <release version="2026.2" date="2026-12-14">
+      <description>
+        <p>Faster queue sorting and library indexing, with reduced memory use when rebuilding the artist index.</p>
+        <p>Recent albums load one page at a time, and clearing the queue returns to the music library.</p>
+      </description>
+    </release>
     <release version="2026.1" date="2026-04-05">
       <description>
         <ul>

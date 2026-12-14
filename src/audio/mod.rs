@@ -44,8 +44,10 @@ mod cover_cache;
 pub use cover_cache::{clear_thumbnail_cache, forget_thumbnail, CoverCache};
 
 mod inhibit_controller;
+#[cfg(unix)]
 mod mpris_controller;
 pub use inhibit_controller::InhibitController;
+#[cfg(unix)]
 pub use mpris_controller::MprisController;
 
 mod gst_backend;

@@ -107,7 +107,7 @@ impl WaveformGenerator {
 
         if let Some(song) = self.imp().song.borrow().as_ref() {
             if let (Some(uuid), Some(peaks)) = (song.uuid(), self.imp().peaks.borrow().as_deref()) {
-                let mut cache = glib::user_cache_dir();
+                let mut cache = crate::utils::cache_dir();
                 cache.push("amberol");
                 cache.push("waveforms");
                 glib::mkdir_with_parents(&cache, 0o755);
@@ -167,7 +167,7 @@ impl WaveformGenerator {
         };
 
         if let Some(uuid) = song.uuid() {
-            let mut cache = glib::user_cache_dir();
+            let mut cache = crate::utils::cache_dir();
             cache.push("amberol");
             cache.push("waveforms");
             cache.push(format!("{}.json", uuid));

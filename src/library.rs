@@ -18,7 +18,6 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-use gtk::glib;
 use lofty::{
     prelude::{Accessor, AudioFile, ItemKey, TaggedFileExt},
     probe::Probe,
@@ -119,7 +118,7 @@ impl std::fmt::Debug for Library {
 impl Library {
     /// Opens the database in the user's data directory.
     pub fn open_default() -> LibraryResult<Self> {
-        let mut data_dir = glib::user_data_dir();
+        let mut data_dir = utils::data_dir();
         data_dir.push("amberol");
         fs::create_dir_all(&data_dir)?;
 
@@ -1213,12 +1212,12 @@ where
     true
 }
 
-fn is_audio_file(path: &Path) -> bool {
-    const AUDIO_EXTENSIONS: &[&str] = &[
-        "aac", "aif", "aiff", "alac", "ape", "dff", "dsf", "flac", "m4a", "m4b", "mka", "mp3",
-        "mp4", "mpc", "oga", "ogg", "opus", "wav", "wave", "webm", "wma", "wv",
-    ];
+pub(crate) const AUDIO_EXTENSIONS: &[&str] = &[
+    "aac", "aif", "aiff", "alac", "ape", "dff", "dsf", "flac", "m4a", "m4b", "mka", "mp3",
+    "mp4", "mpc", "oga", "ogg", "opus", "wav", "wave", "webm", "wma", "wv",
+];
 
+pub(crate) fn is_audio_file(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .map(|extension| AUDIO_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()))

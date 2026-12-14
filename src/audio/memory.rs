@@ -58,6 +58,7 @@ pub fn playback_budget() -> Option<u64> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn process_rss_bytes() -> Option<u64> {
     let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
     let resident_pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
@@ -66,6 +67,48 @@ fn process_rss_bytes() -> Option<u64> {
         return None;
     }
     Some(resident_pages.saturating_mul(page_size as u64))
+}
+
+#[cfg(windows)]
+fn process_rss_bytes() -> Option<u64> {
+    #[repr(C)]
+    struct ProcessMemoryCounters {
+        size: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        peak_paged_pool_usage: usize,
+        paged_pool_usage: usize,
+        peak_non_paged_pool_usage: usize,
+        non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn K32GetProcessMemoryInfo(
+            process: *mut std::ffi::c_void,
+            counters: *mut ProcessMemoryCounters,
+            size: u32,
+        ) -> i32;
+    }
+
+    let mut counters = std::mem::MaybeUninit::<ProcessMemoryCounters>::zeroed();
+    let size = std::mem::size_of::<ProcessMemoryCounters>() as u32;
+    // The Win32 API fills the C layout on success for this pseudo-handle.
+    unsafe {
+        if K32GetProcessMemoryInfo(GetCurrentProcess(), counters.as_mut_ptr(), size) == 0 {
+            return None;
+        }
+        Some(counters.assume_init().working_set_size as u64)
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn process_rss_bytes() -> Option<u64> {
+    None
 }
 
 /// Drops every artwork cache and returns the freed pages to the OS.

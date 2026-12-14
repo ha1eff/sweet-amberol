@@ -286,8 +286,14 @@ impl SongData {
         let file = gio::File::for_uri(uri);
         let path = file.path().expect("Unable to find file");
 
-        let (mime_type, _) = gio::content_type_guess(Some(&path), None);
-        if !mime_type.starts_with("audio") || mime_type.ends_with("x-mpegurl") {
+        #[cfg(not(windows))]
+        let audio = {
+            let (mime_type, _) = gio::content_type_guess(Some(&path), None);
+            mime_type.starts_with("audio") && !mime_type.ends_with("x-mpegurl")
+        };
+        #[cfg(windows)]
+        let audio = crate::library::is_audio_file(&path);
+        if !audio {
             return SongData::default();
         }
 

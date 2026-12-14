@@ -361,7 +361,12 @@ mod imp {
                 let filters = gio::ListStore::new::<gtk::FileFilter>();
                 let filter = gtk::FileFilter::new();
                 gtk::FileFilter::set_name(&filter, Some(&i18n("Audio files")));
+                #[cfg(not(windows))]
                 filter.add_mime_type("audio/*");
+                #[cfg(windows)]
+                for extension in crate::library::AUDIO_EXTENSIONS {
+                    filter.add_suffix(extension);
+                }
                 filters.append(&filter);
 
                 let xdg_music = match glib::user_special_dir(glib::UserDirectory::Music) {
@@ -2645,7 +2650,7 @@ impl Window {
         // index on the next start.
         imp.settings.set_string("library-folder", "").ok();
 
-        let mut cache_dir = glib::user_cache_dir();
+        let mut cache_dir = utils::cache_dir();
         cache_dir.push("amberol");
         if let Err(err) = fs::remove_dir_all(&cache_dir) {
             if err.kind() != std::io::ErrorKind::NotFound {
@@ -3038,11 +3043,15 @@ impl Window {
             ) {
                 match info.file_type() {
                     gio::FileType::Regular => {
-                        if let Some(content_type) = info.content_type() {
-                            if gio::content_type_is_mime_type(&content_type, "audio/*") {
-                                debug!("Adding file '{}' to the queue", file.uri());
-                                queue.push(file);
-                            }
+                        #[cfg(not(windows))]
+                        let audio = info.content_type().is_some_and(|content_type| {
+                            gio::content_type_is_mime_type(&content_type, "audio/*")
+                        });
+                        #[cfg(windows)]
+                        let audio = file.path().as_deref().is_some_and(crate::library::is_audio_file);
+                        if audio {
+                            debug!("Adding file '{}' to the queue", file.uri());
+                            queue.push(file);
                         }
                     }
                     gio::FileType::Directory => {

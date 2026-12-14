@@ -15,12 +15,13 @@ use log::{debug, error};
 use crate::{
     application::ApplicationAction,
     audio::{
-        memory, Controller, GstBackend, InhibitController, MprisController, PlayerState, Queue,
+        memory, Controller, GstBackend, InhibitController, PlayerState, Queue,
         Song, WaveformGenerator,
     },
 };
 
 #[derive(Clone, Debug)]
+#[cfg_attr(not(unix), allow(dead_code))] // Some actions come only from MPRIS.
 pub enum PlaybackAction {
     Play,
     Pause,
@@ -135,8 +136,8 @@ impl AudioPlayer {
 
         let mut controllers: Vec<Box<dyn Controller>> = Vec::new();
 
-        let mpris_controller = MprisController::new(sender.clone());
-        controllers.push(Box::new(mpris_controller));
+        #[cfg(unix)]
+        controllers.push(Box::new(super::MprisController::new(sender.clone())));
 
         let inhibit_controller = InhibitController::new();
         controllers.push(Box::new(inhibit_controller));

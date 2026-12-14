@@ -23,8 +23,64 @@ use crate::{
 pub fn settings_manager() -> gio::Settings {
     // We ship a single schema for both default and development profiles
     let app_id = APPLICATION_ID.trim_end_matches(".Devel");
+    #[cfg(windows)]
+    {
+        thread_local! {
+            static BACKEND: gio::SettingsBackend = {
+                let path = data_dir().join("amberol");
+                std::fs::create_dir_all(&path).expect("Unable to create the portable data directory");
+                gio::keyfile_settings_backend_new(
+                    &path.join("settings.ini").to_string_lossy(),
+                    "/",
+                    None,
+                )
+            };
+        }
+        BACKEND.with(|backend| gio::Settings::with_backend(app_id, backend))
+    }
+    #[cfg(not(windows))]
     gio::Settings::new(app_id)
 }
+
+#[cfg(windows)]
+pub fn portable_dir() -> &'static Path {
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let mut path = std::env::current_exe().expect("Unable to locate the executable");
+        path.pop();
+        path
+    })
+}
+
+#[cfg(windows)]
+pub fn configure_portable_runtime() {
+    let root = portable_dir();
+    let data = data_dir();
+    let cache = cache_dir().join("amberol");
+    std::fs::create_dir_all(&cache).expect("Unable to create the portable cache directory");
+    std::env::set_var("GSETTINGS_SCHEMA_DIR", root.join("share/glib-2.0/schemas"));
+    std::env::set_var("XDG_DATA_HOME", data);
+    std::env::set_var("XDG_DATA_DIRS", root.join("share"));
+    std::env::set_var("GST_PLUGIN_SYSTEM_PATH_1_0", root.join("lib/gstreamer-1.0"));
+    std::env::set_var("GST_PLUGIN_PATH_1_0", "");
+    std::env::set_var("GST_REGISTRY", cache.join("gstreamer-registry.bin"));
+    // The Windows scanner helper cannot start from some Unicode paths.
+    // Scan the bundled plug-ins in-process and cache the resulting registry.
+    std::env::set_var("GST_REGISTRY_FORK", "no");
+}
+
+#[cfg(windows)]
+pub fn data_dir() -> PathBuf {
+    portable_dir().join("data")
+}
+
+#[cfg(windows)]
+pub fn cache_dir() -> PathBuf {
+    portable_dir().join("data/cache")
+}
+
+#[cfg(not(windows))]
+pub use glib::{user_cache_dir as cache_dir, user_data_dir as data_dir};
 
 pub fn format_remaining_time(t: i64) -> String {
     // We use an explicit LRM character so the MINUS SIGN character
@@ -510,7 +566,7 @@ mod cover_tests {
 /// from the audio file during a library scan, not every time the grid is
 /// shown.
 pub fn album_cover_cache_path(album: &str, artist: &str, track_path: &Path) -> PathBuf {
-    let mut cache_dir = glib::user_cache_dir();
+    let mut cache_dir = cache_dir();
     cache_dir.push("amberol");
     cache_dir.push("album-covers");
     cache_dir.push(format!(
@@ -539,7 +595,7 @@ fn track_cover_key(track_path: &Path) -> String {
 }
 
 fn cover_override_dir(kind: &str) -> PathBuf {
-    let mut dir = glib::user_data_dir();
+    let mut dir = data_dir();
     dir.push("amberol");
     dir.push("cover-overrides");
     dir.push(kind);
@@ -660,7 +716,7 @@ pub fn album_cover_small_cache_path(
 }
 
 pub fn cache_cover_art(uuid: &str, pixbuf: &gdk_pixbuf::Pixbuf) -> Option<PathBuf> {
-    let mut cache_path = glib::user_cache_dir();
+    let mut cache_path = cache_dir();
     cache_path.push("amberol");
     cache_path.push("covers");
     glib::mkdir_with_parents(&cache_path, 0o755);
@@ -882,7 +938,7 @@ pub fn store_playlist(player: &AudioPlayer) {
     pls.set_boolean("playlist", "Shuffled", queue.is_shuffled());
     pls.set_string("playlist", "RepeatMode", &queue.repeat_mode().to_string());
 
-    let mut pls_cache = glib::user_cache_dir();
+    let mut pls_cache = cache_dir();
     pls_cache.push("amberol");
     pls_cache.push("playlists");
     glib::mkdir_with_parents(&pls_cache, 0o755);
@@ -895,7 +951,7 @@ pub fn store_playlist(player: &AudioPlayer) {
 }
 
 pub fn load_cached_session() -> Option<(Vec<gio::File>, SessionState)> {
-    let mut pls_cache = glib::user_cache_dir();
+    let mut pls_cache = cache_dir();
     pls_cache.push("amberol");
     pls_cache.push("playlists");
     pls_cache.push("current.pls");
@@ -949,7 +1005,7 @@ pub fn has_cached_playlist() -> bool {
     // Checking the session at startup must not allocate a `gio::File` for
     // every entry; only the count matters here. The actual files are loaded
     // once, by `load_cached_session`.
-    let mut pls_cache = glib::user_cache_dir();
+    let mut pls_cache = cache_dir();
     pls_cache.push("amberol");
     pls_cache.push("playlists");
     pls_cache.push("current.pls");
@@ -965,7 +1021,7 @@ pub fn has_cached_playlist() -> bool {
 }
 
 pub fn clear_cached_playlist() {
-    let mut pls_cache = glib::user_cache_dir();
+    let mut pls_cache = cache_dir();
     pls_cache.push("amberol");
     pls_cache.push("playlists");
     pls_cache.push("current.pls");

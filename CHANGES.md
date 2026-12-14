@@ -12,6 +12,24 @@ All notable changes to this project will be documented in this file.
 
 ### Removed
 
+## [2026.2] - 2026-12-14
+
+### Added
+
+- Portable Windows x86-64 build with GTK, GStreamer and local application data.
+
+### Changed
+
+- Sort large queues faster and use less memory when rebuilding the artist index.
+- Reuse waveform data and reduce copying during cover thumbnail generation.
+- Localize the display of “Various Artists” without changing file tags.
+
+### Fixed
+
+- Return to the populated library when the queue is cleared.
+- Load one page of recent albums per scroll gesture.
+- Keep all tracks when opening multiple files from the file manager.
+
 ## [2026.1] - 2026-04-05
 
 ### Changed

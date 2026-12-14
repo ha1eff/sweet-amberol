@@ -46,6 +46,13 @@ or the stylesheet and the interface does not update, force a resource rebuild:
     rm -f build/src/amberol.gresource
     meson compile -C build
 
+Windows portable build
+----------------------
+
+Download the Windows x86-64 ZIP from [Releases](https://github.com/ha1eff/sweet-amberol/releases), extract it into a writable folder and run `Sweet Amberol.exe`. Settings, the library database and cache are stored in the `data` folder next to the executable.
+
+To build the ZIP on Linux, set up the Meson build directory as above. Install the `x86_64-pc-windows-gnullvm` Rust target, Wine and `zip`. Point `UCRT64_SDK` at an MSYS2 `ucrt64` prefix with GTK 4, libadwaita, gettext, the Adwaita and hicolor themes, GdkPixbuf with SVG support, and the GStreamer base, good, bad, ugly and libav plugins. Point `LLVM_MINGW` at the extracted UCRT LLVM-MinGW toolchain and run `./packaging/build-windows.sh`. The script writes the archive to `dist/`.
+
 Getting in touch
 ----------------
 
