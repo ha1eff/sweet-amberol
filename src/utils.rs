@@ -189,6 +189,10 @@ pub fn release_unused_memory() {
 /// never exceeds `max_size`. Unlike `Pixbuf::from_stream_at_scale`, this never
 /// upscales small artwork, and it avoids allocating the full-size image.
 pub fn load_cover_pixbuf(buffer: &glib::Bytes, max_size: i32) -> Option<gdk_pixbuf::Pixbuf> {
+    decode_cover_pixbuf(buffer.as_ref(), max_size)
+}
+
+fn decode_cover_pixbuf(buffer: &[u8], max_size: i32) -> Option<gdk_pixbuf::Pixbuf> {
     let max_size = max_size.max(1);
     let loader = gdk_pixbuf::PixbufLoader::new();
     loader.connect_size_prepared(move |loader, width, height| {
@@ -202,7 +206,7 @@ pub fn load_cover_pixbuf(buffer: &glib::Bytes, max_size: i32) -> Option<gdk_pixb
         }
     });
 
-    if let Err(err) = loader.write_bytes(buffer) {
+    if let Err(err) = loader.write(buffer) {
         warn!("Unable to decode cover art: {err}");
         return None;
     }
@@ -264,7 +268,7 @@ pub fn small_cover_thumbnail_from_pixbuf(pixbuf: &gdk_pixbuf::Pixbuf) -> Option<
 /// Produces both cached cover sizes from the same decoded image, so a library
 /// scan never has to decode the embedded artwork twice.
 pub fn cover_thumbnails_from_bytes(buffer: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-    let pixbuf = load_cover_pixbuf(&glib::Bytes::from_owned(buffer.to_vec()), COVER_SIZE)?;
+    let pixbuf = decode_cover_pixbuf(buffer, COVER_SIZE)?;
     let large = cover_thumbnail_from_pixbuf(&pixbuf)?;
     let small = small_cover_thumbnail_from_pixbuf(&pixbuf)?;
     Some((large, small))
@@ -577,7 +581,6 @@ pub fn album_cover_hidden_marker_path(album: &str, artist: &str) -> PathBuf {
 pub struct ResolvedCoverPaths {
     pub large: Option<PathBuf>,
     pub small: Option<PathBuf>,
-    pub cache: Option<PathBuf>,
     pub hidden: bool,
 }
 
@@ -592,9 +595,8 @@ pub fn resolve_song_cover_paths(
     let track_override = track_cover_override_path(track_path);
     if track_override.is_file() {
         return ResolvedCoverPaths {
-            large: Some(track_override.clone()),
+            large: Some(track_override),
             small: None,
-            cache: Some(track_override),
             hidden: false,
         };
     }
@@ -611,9 +613,8 @@ pub fn resolve_song_cover_paths(
         let album_override = album_cover_override_path(album, artist);
         if album_override.is_file() {
             return ResolvedCoverPaths {
-                large: Some(album_override.clone()),
+                large: Some(album_override),
                 small: None,
-                cache: Some(album_override),
                 hidden: false,
             };
         }
@@ -634,12 +635,9 @@ pub fn resolve_song_cover_paths(
     let small = small_cover_cache_path(&large);
     let large = large.is_file().then_some(large);
     let small = small.is_file().then_some(small);
-    let cache = large.clone().or_else(|| small.clone());
-
     ResolvedCoverPaths {
         large,
         small,
-        cache,
         hidden: false,
     }
 }

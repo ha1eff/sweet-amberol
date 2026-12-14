@@ -2538,8 +2538,7 @@ impl Window {
                     #[weak(rename_to = win)]
                     self,
                     move |gen, _| {
-                        let peaks = gen.peaks();
-                        win.imp().waveform_view.set_peaks(peaks);
+                        win.imp().waveform_view.set_peaks(gen.peaks());
                     }
                 ),
             );

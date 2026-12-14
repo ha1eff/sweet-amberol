@@ -69,4 +69,4 @@ pub use shuffle::ShuffleListModel;
 pub use song::Song;
 pub mod tag_writer;
 pub use state::PlayerState;
-pub use waveform_generator::WaveformGenerator;
+pub use waveform_generator::{WaveformGenerator, WaveformPeaks};

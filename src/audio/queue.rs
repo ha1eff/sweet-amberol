@@ -1,11 +1,24 @@
 // SPDX-FileCopyrightText: 2022  Emmanuele Bassi
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::{cell::Cell, collections::HashMap};
+use std::{
+    cell::{Cell, OnceCell},
+    collections::HashMap,
+};
 
 use gtk::{gio, glib, prelude::*, subclass::prelude::*};
 
 use crate::audio::{clear_thumbnail_cache, CoverCache, RepeatMode, ShuffleListModel, Song};
+
+struct QueueSortEntry {
+    song: Song,
+    position: u32,
+    album_rank: u32,
+    disc: u32,
+    track: u32,
+    title: String,
+    uri: OnceCell<glib::GString>,
+}
 
 mod imp {
     use glib::{ParamSpec, ParamSpecEnum, ParamSpecObject, ParamSpecUInt, Value};
@@ -157,50 +170,47 @@ impl Queue {
 
         let old_current_pos = self.current_song_index();
         let current_song = self.current_song();
-        let mut songs: Vec<Song> = (0..self.n_songs())
-            .filter_map(|position| self.song_at(position))
-            .collect();
-
-        let mut album_order: HashMap<String, usize> = HashMap::new();
-        for (position, song) in songs.iter().enumerate() {
-            album_order
-                .entry(song.album().to_lowercase())
-                .or_insert(position);
+        let n_songs = self.n_songs();
+        let mut album_order = HashMap::new();
+        let mut entries = Vec::with_capacity(n_songs as usize);
+        for position in 0..n_songs {
+            let song = self.song_at(position).unwrap();
+            let album_rank = *album_order.entry(song.album_sort_key()).or_insert(position);
+            entries.push(QueueSortEntry {
+                position,
+                album_rank,
+                disc: song.disc_number(),
+                track: song.track_number(),
+                title: song.title_sort_key(),
+                uri: OnceCell::new(),
+                song,
+            });
         }
+        drop(album_order);
 
-        songs.sort_by(|a, b| {
-            let album_a = album_order
-                .get(&a.album().to_lowercase())
-                .copied()
-                .unwrap_or(usize::MAX);
-            let album_b = album_order
-                .get(&b.album().to_lowercase())
-                .copied()
-                .unwrap_or(usize::MAX);
-
-            album_a
-                .cmp(&album_b)
-                .then_with(|| a.disc_number().cmp(&b.disc_number()))
+        entries.sort_unstable_by(|a, b| {
+            a.album_rank
+                .cmp(&b.album_rank)
+                .then_with(|| a.disc.cmp(&b.disc))
+                .then_with(|| (a.track == 0, a.track).cmp(&(b.track == 0, b.track)))
+                .then_with(|| a.title.cmp(&b.title))
                 .then_with(|| {
-                    let a_missing = a.track_number() == 0;
-                    let b_missing = b.track_number() == 0;
-                    a_missing
-                        .cmp(&b_missing)
-                        .then_with(|| a.track_number().cmp(&b.track_number()))
+                    let a_uri = a.uri.get_or_init(|| a.song.uri_sort_key());
+                    let b_uri = b.uri.get_or_init(|| b.song.uri_sort_key());
+                    a_uri.as_str().cmp(b_uri.as_str())
                 })
-                .then_with(|| a.title().to_lowercase().cmp(&b.title().to_lowercase()))
-                .then_with(|| a.uri().cmp(&b.uri()))
+                // Match the original stable ordering for otherwise equal keys.
+                .then_with(|| a.position.cmp(&b.position))
         });
 
-        let unchanged = (0..self.n_songs())
-            .filter_map(|position| self.song_at(position))
-            .zip(songs.iter())
-            .all(|(current, sorted)| current.equals(sorted));
+        let unchanged = (0..n_songs).zip(&entries).all(|(position, entry)| {
+            position == entry.position || self.song_at(position).unwrap().equals(&entry.song)
+        });
         if unchanged {
             return;
         }
 
-        let n_songs = self.n_songs();
+        let songs: Vec<_> = entries.into_iter().map(|entry| entry.song).collect();
         self.imp().store.splice(0, n_songs, &songs);
 
         let new_current_pos = current_song.and_then(|current| {

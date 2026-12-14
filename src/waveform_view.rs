@@ -18,6 +18,12 @@ use glib::clone;
 use gtk::{gdk, glib, graphene, prelude::*};
 use log::{debug, warn};
 
+use crate::audio::WaveformPeaks;
+
+const BAR_SIZE: i32 = 2;
+const SPACE_SIZE: i32 = 2;
+const BLOCK_SIZE: i32 = BAR_SIZE + SPACE_SIZE;
+
 #[derive(Debug, PartialEq)]
 pub struct PeakPair {
     pub left: f64,
@@ -34,6 +40,64 @@ impl DivAssign<f64> for PeakPair {
     fn div_assign(&mut self, rhs: f64) {
         self.left /= rhs;
         self.right /= rhs;
+    }
+}
+
+#[derive(Debug)]
+struct WaveformBars {
+    samples: WaveformPeaks,
+    max_left: f64,
+    max_right: f64,
+    bars: RefCell<(i32, Vec<PeakPair>)>,
+}
+
+impl WaveformBars {
+    fn new(samples: WaveformPeaks) -> Self {
+        let (max_right, max_left) = samples.iter().fold(
+            (f64::NEG_INFINITY, f64::NEG_INFINITY),
+            |(right, left), &(a, b)| (right.max(a), left.max(b)),
+        );
+        Self {
+            samples,
+            max_left,
+            max_right,
+            bars: RefCell::default(),
+        }
+    }
+
+    fn bars(&self, width: i32) -> std::cell::Ref<'_, [PeakPair]> {
+        if self.bars.borrow().0 != width {
+            let mut cache = self.bars.borrow_mut();
+            cache.0 = width;
+            let bars = &mut cache.1;
+            bars.clear();
+            let n_peaks = self.samples.len();
+            let pixels_per_sample = if width as usize > n_peaks.saturating_mul(BLOCK_SIZE as usize)
+            {
+                BLOCK_SIZE as f64
+            } else {
+                (width as f64 / 2.0) / n_peaks as f64
+            };
+
+            let mut current_pixel = 0.0;
+            let mut count = 0;
+            let mut accum = PeakPair::new(0.0, 0.0);
+            // Preserve the channel scaling and grouping of the original waveform.
+            for (i, &(left, right)) in self.samples.iter().enumerate() {
+                current_pixel += pixels_per_sample;
+                count += 1;
+                accum.left += left / self.max_left;
+                accum.right += right / self.max_right;
+                if current_pixel > BAR_SIZE as f64 || i + 1 == n_peaks {
+                    accum /= count as f64;
+                    bars.push(accum);
+                    accum = PeakPair::new(0.0, 0.0);
+                    count = 0;
+                    current_pixel -= BAR_SIZE as f64;
+                }
+            }
+        }
+        std::cell::Ref::map(self.bars.borrow(), |cache| cache.1.as_slice())
     }
 }
 
@@ -55,9 +119,8 @@ mod imp {
     pub struct WaveformView {
         pub position: Cell<f64>,
         pub hover_position: Cell<Option<f64>>,
-        // left and right channel peaks, normalised between 0 and 1
-        pub peaks: RefCell<Option<Vec<PeakPair>>>,
-        pub next_peaks: RefCell<Option<Vec<PeakPair>>>,
+        pub(super) peaks: RefCell<Option<WaveformBars>>,
+        pub(super) next_peaks: RefCell<Option<WaveformBars>>,
         pub tick_id: RefCell<Option<gtk::TickCallbackId>>,
         pub first_frame_time: Cell<Option<i64>>,
         pub factor: Cell<Option<f64>>,
@@ -166,8 +229,12 @@ mod imp {
                 gtk::Orientation::Horizontal => {
                     // We ask for as many samples we can fit within a 256 pixels wide area
                     if let Some(ref peaks) = *self.peaks.borrow() {
-                        let n_peaks = peaks.len() as i32;
-                        let width = i32::min(n_peaks * 4, 256);
+                        let width = peaks
+                            .samples
+                            .len()
+                            .saturating_mul(BLOCK_SIZE as usize)
+                            .min(256);
+                        let width = width as i32;
 
                         (width, width, -1, -1)
                     } else {
@@ -206,13 +273,7 @@ mod imp {
             );
 
             let is_rtl = widget.direction() == gtk::TextDirection::Rtl;
-            let bar_size = 2;
-            let space_size = 2;
-            let block_size = bar_size + space_size;
-            let available_width = w;
-
             if let Some(ref peaks) = *self.peaks.borrow() {
-                let n_peaks = peaks.len() as i32;
                 let waveform_width = w as f64;
 
                 // We have two cursors:
@@ -251,108 +312,54 @@ mod imp {
                     }
                 }
 
-                // If the number of samples is too big to fit into the available
-                // width, we average the samples that fit within a bar
-                let pixels_per_sample = if available_width > n_peaks * block_size {
-                    block_size as f64
-                } else {
-                    (available_width as f64 / 2.0) / n_peaks as f64
-                };
-
-                let mut current_pixel = 0.0;
-                let mut samples_in_accum = 0;
-                let mut accum = PeakPair::new(0.0, 0.0);
+                let hover_color = gdk::RGBA::new(
+                    color.red(),
+                    color.green(),
+                    color.blue(),
+                    color.alpha() * hover_opacity,
+                );
+                let factor = self.factor.get().unwrap_or(1.0).clamp(0.0, 1.0);
                 let mut offset = if is_rtl { waveform_width } else { 0.0 };
 
-                for (i, sample) in peaks.iter().enumerate() {
-                    current_pixel += pixels_per_sample;
-                    samples_in_accum += 1;
-                    accum.left += sample.left;
-                    accum.right += sample.right;
-                    if current_pixel > bar_size as f64 || i == peaks.len() - 1 {
-                        accum /= samples_in_accum as f64;
-
-                        // Scale by half: left goes in the upper half of the
-                        // available space, and right goes in the lower half
-                        let mut left = accum.left / 2.0;
-                        let mut right = accum.right / 2.0;
-
-                        // We optionally apply the scaling factor computed
-                        // during the animation
-                        if let Some(factor) = self.factor.get() {
-                            left *= factor.clamp(0.0, 1.0);
-                            right *= factor.clamp(0.0, 1.0);
-                        }
-
-                        // The block rectangle, clamped to avoid overdrawing
-                        let block = {
-                            let x = if is_rtl {
-                                offset as f32 - bar_size as f32
-                            } else {
-                                offset as f32
-                            };
-                            let y =
-                                f32::clamp(center_y - right as f32 * h as f32, 0.0, h as f32 / 2.0);
-                            let width: f32 = 2.0;
-                            let height = f32::clamp(
-                                right as f32 * h as f32 + left as f32 * h as f32,
-                                2.0,
-                                h as f32,
-                            );
-
-                            graphene::Rect::new(x, y, width, height)
-                        };
-
+                for bar in peaks.bars(w).iter() {
+                    let left = (bar.left / 2.0) * factor;
+                    let right = (bar.right / 2.0) * factor;
+                    let x = if is_rtl {
+                        offset as f32 - BAR_SIZE as f32
+                    } else {
+                        offset as f32
+                    };
+                    let y = (center_y - right as f32 * h as f32).clamp(0.0, h as f32 / 2.0);
+                    let height =
+                        (right as f32 * h as f32 + left as f32 * h as f32).clamp(2.0, h as f32);
+                    let block = graphene::Rect::new(x, y, BAR_SIZE as f32, height);
+                    let before_cursor = |cursor| {
                         if is_rtl {
-                            if offset > cursor_pos[0] {
-                                snapshot.append_color(&color, &block);
-                            } else if offset > cursor_pos[1] {
-                                let hover_color = gdk::RGBA::new(
-                                    color.red(),
-                                    color.green(),
-                                    color.blue(),
-                                    color.alpha() * hover_opacity,
-                                );
-                                snapshot.append_color(&hover_color, &block);
-                            } else {
-                                snapshot.append_color(&empty_color, &block);
-                            }
-                        } else if offset < cursor_pos[0] {
-                            snapshot.append_color(&color, &block);
-                        } else if offset < cursor_pos[1] {
-                            let hover_color = gdk::RGBA::new(
-                                color.red(),
-                                color.green(),
-                                color.blue(),
-                                color.alpha() * hover_opacity,
-                            );
-                            snapshot.append_color(&hover_color, &block);
+                            offset > cursor
                         } else {
-                            snapshot.append_color(&empty_color, &block);
+                            offset < cursor
                         }
-
-                        accum.left = 0.0;
-                        accum.right = 0.0;
-                        samples_in_accum = 0;
-                        current_pixel -= bar_size as f64;
-
-                        if is_rtl {
-                            offset -= block_size as f64;
-                        } else {
-                            offset += block_size as f64;
-                        }
-                    }
+                    };
+                    let bar_color = if before_cursor(cursor_pos[0]) {
+                        &color
+                    } else if before_cursor(cursor_pos[1]) {
+                        &hover_color
+                    } else {
+                        &empty_color
+                    };
+                    snapshot.append_color(bar_color, &block);
+                    offset += if is_rtl { -BLOCK_SIZE } else { BLOCK_SIZE } as f64;
                 }
             } else {
-                let mut offset = space_size;
-                while offset < w - space_size {
+                let mut offset = SPACE_SIZE;
+                while offset < w - SPACE_SIZE {
                     let x = offset as f32;
                     let y = center_y - 1.0;
-                    let width = bar_size as f32;
+                    let width = BAR_SIZE as f32;
                     let height: f32 = 2.0;
                     snapshot.append_color(&color, &graphene::Rect::new(x, y, width, height));
 
-                    offset += block_size;
+                    offset += BLOCK_SIZE;
                 }
             }
         }
@@ -465,36 +472,14 @@ impl WaveformView {
         self.emit_by_name::<()>("position-changed", &[&position]);
     }
 
-    fn normalize_peaks(&self, peaks: Vec<(f64, f64)>) -> Vec<PeakPair> {
-        let right_channel: Vec<f64> = peaks.iter().map(|p| p.0).collect();
-        let left_channel: Vec<f64> = peaks.iter().map(|p| p.1).collect();
-
-        let max_left: f64 = left_channel
-            .iter()
-            .copied()
-            .fold(f64::NEG_INFINITY, f64::max);
-        let max_right: f64 = right_channel
-            .iter()
-            .copied()
-            .fold(f64::NEG_INFINITY, f64::max);
-
-        let normalized: Vec<PeakPair> = peaks
-            .iter()
-            .map(|p| PeakPair::new(p.0 / max_left, p.1 / max_right))
-            .collect();
-
-        debug!("Peaks: {}", normalized.len());
-        normalized
-    }
-
-    pub fn set_peaks(&self, peaks: Option<Vec<(f64, f64)>>) {
+    pub fn set_peaks(&self, peaks: Option<WaveformPeaks>) {
         let imp = self.imp();
 
         if let Some(tick_id) = imp.tick_id.replace(None) {
             tick_id.remove();
         }
 
-        let peak_pairs = peaks.map(|p| self.normalize_peaks(p));
+        let peak_pairs = peaks.map(WaveformBars::new);
         let enable_animations = self.settings().is_gtk_enable_animations();
         if !enable_animations {
             imp.peaks.replace(peak_pairs);
@@ -622,5 +607,22 @@ impl WaveformView {
         self.imp().position.replace(pos);
         self.update_property(&[gtk::accessible::Property::ValueNow(pos)]);
         self.queue_draw();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::rc::Rc;
+
+    #[test]
+    fn waveform_reuses_bars_until_the_width_changes() {
+        let waveform = WaveformBars::new(Rc::new(vec![(0.25, 0.5), (0.5, 1.0)]));
+        {
+            let wide = waveform.bars(12);
+            assert_eq!(&*wide, &[PeakPair::new(0.25, 1.0), PeakPair::new(0.5, 2.0)]);
+            assert_eq!(wide.as_ptr(), waveform.bars(12).as_ptr());
+        }
+        assert_eq!(&*waveform.bars(4), &[PeakPair::new(0.375, 1.5)]);
     }
 }

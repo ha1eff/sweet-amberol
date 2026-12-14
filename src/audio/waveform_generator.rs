@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2022  Emmanuele Bassi
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use glib::clone;
 use gst::prelude::*;
@@ -9,6 +12,8 @@ use gtk::{gio, glib, prelude::*, subclass::prelude::*};
 use log::{debug, warn};
 
 use crate::audio::{Controller, PlaybackState, RepeatMode, Song};
+
+pub type WaveformPeaks = Rc<Vec<(f64, f64)>>;
 
 mod imp {
     use glib::{ParamSpec, ParamSpecBoolean, Value};
@@ -19,7 +24,7 @@ mod imp {
     #[derive(Debug, Default)]
     pub struct WaveformGenerator {
         pub song: RefCell<Option<Song>>,
-        pub peaks: RefCell<Option<Vec<(f64, f64)>>>,
+        pub peaks: RefCell<Option<WaveformPeaks>>,
         pub pipeline: RefCell<Option<(gst::Element, gst::bus::BusWatchGuard)>>,
         /// Invalidates asynchronous cache loads and pipelines when the song
         /// changes, so a slow result for the previous track cannot overwrite
@@ -53,7 +58,7 @@ mod imp {
 
         fn property(&self, _id: usize, pspec: &ParamSpec) -> Value {
             match pspec.name() {
-                "has-peaks" => self.obj().peaks().is_some().to_value(),
+                "has-peaks" => self.peaks.borrow().is_some().to_value(),
                 _ => unimplemented!(),
             }
         }
@@ -91,8 +96,8 @@ impl WaveformGenerator {
         WaveformGenerator::default()
     }
 
-    pub fn peaks(&self) -> Option<Vec<(f64, f64)>> {
-        (*self.imp().peaks.borrow()).as_ref().cloned()
+    pub fn peaks(&self) -> Option<WaveformPeaks> {
+        self.imp().peaks.borrow().clone()
     }
 
     fn save_peaks(&self, generation: u64) {
@@ -100,16 +105,8 @@ impl WaveformGenerator {
             return;
         }
 
-        if let Some(peaks) = self.peaks() {
-            let song = match self.imp().song.borrow().as_ref() {
-                Some(s) => s.clone(),
-                None => {
-                    self.notify("has-peaks");
-                    return;
-                }
-            };
-
-            if let Some(uuid) = song.uuid() {
+        if let Some(song) = self.imp().song.borrow().as_ref() {
+            if let (Some(uuid), Some(peaks)) = (song.uuid(), self.imp().peaks.borrow().as_deref()) {
                 let mut cache = glib::user_cache_dir();
                 cache.push("amberol");
                 cache.push("waveforms");
@@ -117,7 +114,7 @@ impl WaveformGenerator {
 
                 cache.push(format!("{}.json", uuid));
 
-                let j = serde_json::to_string(&peaks).unwrap();
+                let j = serde_json::to_string(peaks.as_slice()).unwrap();
                 let file = gio::File::for_path(&cache);
                 file.replace_contents_async(
                     j,
@@ -145,7 +142,7 @@ impl WaveformGenerator {
             match serde_json::from_slice(&bytes[..]) {
                 Ok(p) => {
                     debug!("Loaded cached waveform file");
-                    self.imp().peaks.replace(Some(p));
+                    self.imp().peaks.replace(Some(Rc::new(p)));
                     self.notify("has-peaks");
                 }
                 Err(err) => {
@@ -216,8 +213,7 @@ impl WaveformGenerator {
         };
 
         // Reset the peaks vector
-        let peaks: Vec<(f64, f64)> = Vec::new();
-        self.imp().peaks.replace(Some(peaks));
+        self.imp().peaks.replace(Some(Rc::new(Vec::new())));
 
         let pipeline_str = "uridecodebin name=uridecodebin ! audioconvert ! audio/x-raw,channels=2 ! level name=level interval=250000000 ! fakesink name=faked";
         let pipeline = match gst::parse::launch(pipeline_str) {
@@ -296,7 +292,7 @@ impl WaveformGenerator {
                                     let peak1 = f64::powf(10.0, v1 / 20.0);
                                     let peak2 = f64::powf(10.0, v2 / 20.0);
                                     if let Some(ref mut peaks) = *this.imp().peaks.borrow_mut() {
-                                        peaks.push((peak1, peak2));
+                                        Rc::make_mut(peaks).push((peak1, peak2));
                                     }
                                 }
                             }

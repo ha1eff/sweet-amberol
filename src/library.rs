@@ -748,7 +748,7 @@ impl Library {
         // the previous index in memory.
         conn.execute_batch(
             "PRAGMA temp_store = FILE;
-             CREATE TEMP TABLE IF NOT EXISTS scan_seen (path TEXT PRIMARY KEY);
+             CREATE TEMP TABLE IF NOT EXISTS scan_seen (path TEXT PRIMARY KEY) WITHOUT ROWID;
              DELETE FROM scan_seen;",
         )?;
 
@@ -805,8 +805,8 @@ impl Library {
                     return Err(SCAN_CANCELLED.into());
                 }
 
-                let path_string = path.to_string_lossy().into_owned();
-                mark_seen.execute([&path_string])?;
+                let path_string = path.to_string_lossy();
+                mark_seen.execute([path_string.as_ref()])?;
 
                 let metadata = match fs::metadata(path) {
                     Ok(metadata) => metadata,
@@ -827,7 +827,7 @@ impl Library {
                 let size = metadata.len() as i64;
 
                 let previous = select_existing
-                    .query_row([&path_string], |row| {
+                    .query_row([path_string.as_ref()], |row| {
                         Ok(ExistingTrack {
                             mtime: row.get(0)?,
                             size: row.get(1)?,
@@ -859,10 +859,6 @@ impl Library {
                     return Ok(());
                 };
 
-                let index_path = track.path.clone();
-                let index_artist = track.artist.clone();
-                let index_album = track.album.clone();
-                let index_album_artist = track.album_artist.clone();
                 upsert.execute(params![
                     track.path,
                     track.mtime,
@@ -878,10 +874,10 @@ impl Library {
                 ])?;
                 index_track_artists(
                     &tx,
-                    &index_path,
-                    &index_artist,
-                    &index_album,
-                    &index_album_artist,
+                    &track.path,
+                    &track.artist,
+                    &track.album,
+                    &track.album_artist,
                 )?;
                 if previous.is_some() {
                     updated += 1;
@@ -1041,7 +1037,8 @@ fn index_track_artists(
     album: &str,
     album_artist: &str,
 ) -> LibraryResult<()> {
-    tx.execute("DELETE FROM album_artists WHERE path = ?1", [path])?;
+    tx.prepare_cached("DELETE FROM album_artists WHERE path = ?1")?
+        .execute([path])?;
 
     let mut names = Vec::new();
     add_unique_name(&mut names, artist);
@@ -1071,44 +1068,35 @@ fn index_track_artists(
 
 /// Older databases have no artist index; fill it once from the tracks table.
 fn build_artist_index_if_missing(conn: &mut Connection) -> LibraryResult<()> {
-    let indexed: u64 = conn.query_row("SELECT COUNT(*) FROM album_artists", [], |row| row.get(0))?;
-    if indexed > 0 {
+    let indexed: bool =
+        conn.query_row("SELECT EXISTS (SELECT 1 FROM album_artists)", [], |row| row.get(0))?;
+    if indexed {
         return Ok(());
     }
 
-    let tracks: Vec<(String, String, String, String)> = {
-        let mut stmt = conn.prepare(
-            "SELECT path, artist, album, album_artist FROM tracks",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-            ))
-        })?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
-    if tracks.is_empty() {
-        return Ok(());
-    }
-
-    debug!("Building the album artist index for {} tracks", tracks.len());
     let tx = conn.transaction()?;
-    for (path, artist, album, album_artist) in tracks {
-        index_track_artists(&tx, &path, &artist, &album, &album_artist)?;
+    {
+        // Only album_artists is modified, so tracks can be read one row at a time.
+        let mut stmt = tx.prepare("SELECT path, artist, album, album_artist FROM tracks")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            let artist: String = row.get(1)?;
+            let album: String = row.get(2)?;
+            let album_artist: String = row.get(3)?;
+            index_track_artists(&tx, &path, &artist, &album, &album_artist)?;
+        }
     }
     tx.commit()?;
     Ok(())
 }
 
-fn embedded_cover(tagged_file: &lofty::file::TaggedFile) -> Option<Vec<u8>> {
+fn embedded_cover(tagged_file: &lofty::file::TaggedFile) -> Option<&[u8]> {
     let tag = tagged_file
         .primary_tag()
         .or_else(|| tagged_file.first_tag())?;
     if let Some(picture) = tag.get_picture_type(lofty::picture::PictureType::CoverFront) {
-        return Some(picture.data().to_vec());
+        return Some(picture.data());
     }
     tag.pictures()
         .iter()
@@ -1118,17 +1106,14 @@ fn embedded_cover(tagged_file: &lofty::file::TaggedFile) -> Option<Vec<u8>> {
                 lofty::picture::PictureType::Other | lofty::picture::PictureType::BandLogo
             )
         })
-        .map(|picture| picture.data().to_vec())
+        .map(|picture| picture.data())
 }
 
-fn read_cover(path: &Path) -> Option<Vec<u8>> {
-    let embedded = Probe::open(path)
+fn read_cover_tags(path: &Path) -> Option<lofty::file::TaggedFile> {
+    Probe::open(path)
         .ok()
         .and_then(|probe| probe.guess_file_type().ok())
         .and_then(|file_type| file_type.read().ok())
-        .and_then(|tagged_file| embedded_cover(&tagged_file));
-
-    embedded.or_else(|| read_external_cover(path))
 }
 
 fn read_external_cover(track_path: &Path) -> Option<Vec<u8>> {
@@ -1254,12 +1239,7 @@ fn read_track(
     added_at: i64,
     checked_covers: &mut HashSet<PathBuf>,
 ) -> Option<TrackRecord> {
-    let tagged_file = Probe::open(path)
-        .ok()
-        .and_then(|probe| probe.guess_file_type().ok())
-        .and_then(|file_type| file_type.read().ok());
-
-    let Some(tagged_file) = tagged_file else {
+    let Some(tagged_file) = read_cover_tags(path) else {
         warn!("Unable to read tags from {:?}", path);
         return None;
     };
@@ -1362,13 +1342,14 @@ fn ensure_album_cover(
     let needs_small = !small_cover_path.is_file();
 
     if needs_write {
-        let data = match tagged_file {
-            Some(tagged_file) => {
-                embedded_cover(tagged_file).or_else(|| read_external_cover(path))
-            }
-            None => read_cover(path),
+        let loaded_tags = if tagged_file.is_none() {
+            read_cover_tags(path)
+        } else {
+            None
         };
-        if let Some(data) = data {
+        if let Some(data) = tagged_file.or(loaded_tags.as_ref()).and_then(embedded_cover) {
+            write_cover_cache(&cover_path, data);
+        } else if let Some(data) = read_external_cover(path) {
             write_cover_cache(&cover_path, &data);
         }
     } else if needs_compaction || needs_small {
@@ -1458,6 +1439,31 @@ mod tests {
         assert!(!Arc::ptr_eq(&snapshot, &library.all_albums().unwrap()));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn backfills_artist_index_for_an_existing_library_once() {
+        let library = Library::open_in_memory().unwrap();
+        let mut conn = library.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO tracks (path, mtime, size, artist, album, album_artist, added_at)
+             VALUES ('first.wav', 1, 0, 'Alice & Bob', 'First', 'Alice', 1),
+                    ('second.wav', 2, 0, 'Bob', 'Second', 'Bob', 2)",
+            [],
+        )
+        .unwrap();
+        build_artist_index_if_missing(&mut conn).unwrap();
+        let indexed_paths: u32 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM album_artists WHERE artist_key = 'bob'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(indexed_paths, 2);
+        let changes = conn.total_changes();
+        build_artist_index_if_missing(&mut conn).unwrap();
+        assert_eq!(conn.total_changes(), changes);
     }
 
     #[test]

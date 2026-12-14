@@ -40,7 +40,7 @@ pub struct SongData {
     /// player consume hundreds of megabytes. Artwork is loaded on demand from
     /// the compact cache below and kept in a bounded global cache instead.
     cover_uuid: Option<String>,
-    cover_cache: Option<PathBuf>,
+    embedded_cover_cache: Option<PathBuf>,
     cover_small_path: Option<PathBuf>,
     cover_large_path: Option<PathBuf>,
     /// Set when the user removed the artwork instead of replacing it.
@@ -164,7 +164,7 @@ impl SongData {
 
         self.cover_large_path = cover_paths.large;
         self.cover_small_path = cover_paths.small;
-        self.cover_cache = cover_paths.cache;
+        self.embedded_cover_cache = None;
         self.cover_hidden = cover_paths.hidden;
         self.cover_palette = None;
     }
@@ -216,8 +216,8 @@ impl SongData {
         let mut cache = CoverCache::global().lock().ok()?;
         let (cover, uuid) = cache.cover_art(&path, tag)?;
         self.cover_uuid = Some(uuid);
-        if self.cover_cache.is_none() {
-            self.cover_cache = cover.cache().cloned();
+        if self.cover_large_path.is_none() && self.cover_small_path.is_none() {
+            self.embedded_cover_cache = cover.cache().cloned();
         }
         Some(cover.texture().clone())
     }
@@ -258,8 +258,8 @@ impl SongData {
         let mut cache = CoverCache::global().lock().ok()?;
         let (cover, uuid) = cache.cover_art(&path, tag)?;
         self.cover_uuid = Some(uuid);
-        if self.cover_cache.is_none() {
-            self.cover_cache = cover.cache().cloned();
+        if self.cover_large_path.is_none() && self.cover_small_path.is_none() {
+            self.embedded_cover_cache = cover.cache().cloned();
         }
         Some(cover.palette().clone())
     }
@@ -269,12 +269,15 @@ impl SongData {
             return None;
         }
 
-        if self.cover_cache.is_none() {
+        if let Some(path) = self.cover_large_path.as_ref().or(self.cover_small_path.as_ref()) {
+            return Some(path.clone());
+        }
+        if self.embedded_cover_cache.is_none() {
             // Only the current song is affected; this writes the PNG used by
             // MPRIS and does not keep the texture alive.
             let _ = self.embedded_cover_texture();
         }
-        self.cover_cache.clone()
+        self.embedded_cover_cache.clone()
     }
 
     pub fn from_uri(uri: &str) -> Self {
@@ -386,7 +389,7 @@ impl SongData {
             track_number,
             disc_number,
             cover_uuid,
-            cover_cache: cover_paths.cache,
+            embedded_cover_cache: None,
             cover_small_path: cover_paths.small,
             cover_large_path: cover_paths.large,
             cover_hidden: cover_paths.hidden,
@@ -436,7 +439,7 @@ impl Default for SongData {
             track_number: 0,
             disc_number: 0,
             cover_uuid: None,
-            cover_cache: None,
+            embedded_cover_cache: None,
             cover_small_path: None,
             cover_large_path: None,
             cover_hidden: false,
@@ -579,11 +582,33 @@ impl Song {
     }
 
     pub fn equals(&self, other: &Self) -> bool {
-        if self.uuid().is_some() && other.uuid().is_some() {
-            self.uuid() == other.uuid()
-        } else {
-            self.uri() == other.uri()
+        if self == other {
+            return true;
         }
+        let left = self.imp().data.borrow();
+        let right = other.imp().data.borrow();
+        match (left.uuid(), right.uuid()) {
+            (Some(left), Some(right)) => left == right,
+            _ => left.file.uri() == right.file.uri(),
+        }
+    }
+
+    pub(super) fn album_sort_key(&self) -> String {
+        match self.imp().data.borrow().album() {
+            Some(album) => album.to_lowercase(),
+            None => i18n("Unknown album").to_lowercase(),
+        }
+    }
+
+    pub(super) fn title_sort_key(&self) -> String {
+        match self.imp().data.borrow().title() {
+            Some(title) => title.to_lowercase(),
+            None => i18n("Unknown title").to_lowercase(),
+        }
+    }
+
+    pub(super) fn uri_sort_key(&self) -> glib::GString {
+        self.imp().data.borrow().file.uri()
     }
 
     pub fn uri(&self) -> String {
