@@ -41,6 +41,10 @@ mkdir -p "$plugins" "$pixbuf/loaders" "$stage/share/amberol" \
 cp "$CARGO_TARGET_DIR/$target/release/amberol.exe" "$stage/Sweet Amberol.exe"
 cp "$build/src/amberol.gresource" "$stage/share/amberol/"
 cp data/io.bassi.Amberol.gschema.xml "$stage/share/glib-2.0/schemas/"
+# GTK's native file chooser still initializes its FileChooser settings; without
+# the GTK schemas the process aborts as soon as a file dialog is opened.
+cp "$sdk"/share/glib-2.0/schemas/org.gtk.gtk4.Settings.*.gschema.xml \
+    "$stage/share/glib-2.0/schemas/"
 glib-compile-schemas --strict "$stage/share/glib-2.0/schemas"
 
 for catalog in "$build"/po/*/LC_MESSAGES/amberol.mo; do

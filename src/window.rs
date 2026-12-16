@@ -1291,6 +1291,10 @@ impl Window {
     }
 
     fn refresh_favorites_view(&self) {
+        self.refresh_favorites_view_with(true);
+    }
+
+    fn refresh_favorites_view_with(&self, switch_view: bool) {
         let Some(library) = self.library() else {
             return;
         };
@@ -1305,7 +1309,7 @@ impl Window {
                 self.apply_library_page(
                     LibraryPage::Favorites { albums },
                     true,
-                    has_albums || already_library,
+                    switch_view && (has_albums || already_library),
                 );
             }
             Err(err) => {
@@ -1316,14 +1320,18 @@ impl Window {
     }
 
     fn refresh_current_library_tab(&self) {
+        self.refresh_current_library_tab_with(true);
+    }
+
+    fn refresh_current_library_tab_with(&self, switch_view: bool) {
         // Do not keep the page borrowed while refreshing: applying the new
         // page needs to replace the same RefCell.
         let page = self.imp().library_current_page.borrow().clone();
         match page {
-            Some(LibraryPage::Random { .. }) => self.refresh_library_view(true),
-            Some(LibraryPage::Favorites { .. }) => self.refresh_favorites_view(),
+            Some(LibraryPage::Random { .. }) => self.refresh_library_view_with(true, switch_view),
+            Some(LibraryPage::Favorites { .. }) => self.refresh_favorites_view_with(switch_view),
             Some(LibraryPage::Artist { .. }) | Some(LibraryPage::Search { .. }) => {}
-            _ => self.refresh_library_view(false),
+            _ => self.refresh_library_view_with(false, switch_view),
         }
     }
 
@@ -1490,9 +1498,16 @@ impl Window {
                             if let Some(folder) = win.library_folder() {
                                 win.setup_library_monitors(&folder);
                             }
-                            win.refresh_current_library_tab();
+                            // A background rescan (for example after deleting
+                            // songs from the playlist) must not pull the user
+                            // away from the now-playing view.
+                            let on_player = win.imp().main_stack.visible_child_name().as_deref()
+                                == Some("main-view");
+                            win.refresh_current_library_tab_with(!on_player);
                             win.finish_library_processing();
-                            win.switch_mode(WindowMode::LibraryView);
+                            if !on_player {
+                                win.switch_mode(WindowMode::LibraryView);
+                            }
 
                             let changed = stats.added + stats.updated;
                             if changed > 0 {
@@ -2144,6 +2159,7 @@ impl Window {
             .map(|path| gio::File::for_path(path).uri().to_string())
             .collect();
 
+        let on_player = self.imp().main_stack.visible_child_name().as_deref() == Some("main-view");
         if let Some(player) = self.player() {
             let queue = player.queue();
             let songs_to_remove: Vec<Song> = (0..queue.n_songs())
@@ -2154,6 +2170,12 @@ impl Window {
             for song in songs_to_remove {
                 player.remove_song(&song);
             }
+            // Removing the last queued song calls set_initial_state(), which
+            // would jump to the library. Stay on the player when the deletion
+            // came from the playlist so only the toast is shown.
+            if on_player && queue.is_empty() {
+                self.switch_mode(WindowMode::MainView);
+            }
             // Dropping the songs from the queue is not enough: their artwork
             // lives in the shared texture caches. Release it so removing a
             // playlist actually lowers the process footprint.
@@ -2162,7 +2184,9 @@ impl Window {
         }
 
         self.imp().playlist_selection_anchor.set(None);
-        self.refresh_current_library_tab();
+        if self.imp().main_stack.visible_child_name().as_deref() == Some("library-view") {
+            self.refresh_current_library_tab();
+        }
         self.update_selected_count();
         self.set_playlist_selection(false);
 
