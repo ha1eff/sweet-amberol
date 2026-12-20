@@ -39,7 +39,7 @@
       <range min="1" max="10000"/>
     </key>
     <key name="memory-limit" type="i">
-      <default>0</default>
+      <default>128</default>
       <range min="0" max="65536"/>
     </key>
     <key name="memory-limit-custom" type="i">

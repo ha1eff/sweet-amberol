@@ -2,8 +2,8 @@
 # Build a Debian package from the current Meson build tree.
 #
 # Usage:
-#   ./packaging/build-deb.sh              # version 2026.2+local
-#   ./packaging/build-deb.sh local4       # version 2026.2+local4
+#   ./packaging/build-deb.sh              # version 2026.3+local
+#   ./packaging/build-deb.sh local4       # version 2026.3+local4
 #
 # The package installs under /usr/local, matching the prefix baked into
 # src/config.rs by Meson. Run `meson compile -C build` first if the sources

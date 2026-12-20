@@ -63,6 +63,11 @@
     <control>touch</control>
   </recommends>
   <releases>
+    <release version="2026.3" date="2026-12-20">
+      <description>
+        <p>Playback memory stays bounded across track changes, with a configurable 128 MiB default limit and cached artwork kept only for the last two played songs. Queues load in chunks.</p>
+      </description>
+    </release>
     <release version="2026.2" date="2026-12-14">
       <description>
         <p>Faster queue sorting and library indexing, with reduced memory use when rebuilding the artist index.</p>

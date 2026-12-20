@@ -6,6 +6,16 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.3] - 2026-12-20
+
+### Added
+
 - Add a configurable memory limit with automatic cleanup, presets and a custom value
 - Keep per-song cached artwork data only for the last two played songs
 - Insert parsed queue songs in bounded chunks while loading
@@ -13,6 +23,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - Apply memory-limit changes made through GSettings while the player is running
+- Use 128 MiB as the default memory limit
 
 ### Fixed
 

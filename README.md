@@ -36,9 +36,9 @@ Set up the build directory and run the packaging script:
     ./packaging/build-deb.sh local
 
 The script compiles the project, stages a minimal install tree and writes the
-package to `dist/amberol_2026.2+local_amd64.deb`. Install it with:
+package to `dist/amberol_2026.3+local_amd64.deb`. Install it with:
 
-    sudo apt install ./dist/amberol_2026.2+local_amd64.deb
+    sudo apt install ./dist/amberol_2026.3+local_amd64.deb
 
 On later builds only the packaging script is needed. If you edit a `.blp` file
 or the stylesheet and the interface does not update, force a resource rebuild:

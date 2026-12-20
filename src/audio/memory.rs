@@ -3,8 +3,9 @@
 
 //! Keeps playback memory within the limits requested for Amberol:
 //!
-//! * by default tracks up to 100 MiB may use at most 150 MiB;
-//! * larger tracks get their own size plus 50 MiB;
+//! * the default explicit limit is 128 MiB;
+//! * automatic mode allows tracks up to 100 MiB at most 150 MiB, and larger
+//!   tracks their own size plus 50 MiB;
 //! * the user can configure an explicit limit (or its automatic mode);
 //! * only the last two played songs keep their cached artwork data.
 //!
