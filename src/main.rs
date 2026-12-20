@@ -55,6 +55,18 @@ fn configure_rendering() {
     disable_linux_gpu_backends();
 }
 
+/// GstPlay defaults to playbin3. On GStreamer 1.24 its decodebin3 path keeps
+/// embedded cover-art tag data alive across URI changes, so memory grows with
+/// every played or skipped track. The classic playbin pipeline does not have
+/// that leak and still supports seeking, position updates, ReplayGain and
+/// end-of-stream handling. Users can opt back into playbin3 with
+/// `GST_PLAY_USE_PLAYBIN3=1`.
+fn configure_playback_pipeline() {
+    if env::var_os("GST_PLAY_USE_PLAYBIN3").is_none() {
+        env::set_var("GST_PLAY_USE_PLAYBIN3", "0");
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn disable_linux_gpu_backends() {
     let mut debug = env::var("GDK_DEBUG").unwrap_or_default();
@@ -145,6 +157,7 @@ fn main() -> glib::ExitCode {
     glib::set_application_name("Amberol");
     glib::set_program_name(Some("amberol"));
 
+    configure_playback_pipeline();
     gst::init().expect("Failed to initialize gstreamer");
 
     let ctx = glib::MainContext::default();

@@ -54,7 +54,7 @@ mod gst_backend;
 pub use gst_backend::GstBackend;
 
 mod memory;
-pub use memory::reclaim;
+pub use memory::{clamp_memory_limit_mib, reclaim, set_configured_memory_limit_mib};
 
 mod player;
 mod queue;

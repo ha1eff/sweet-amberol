@@ -1196,6 +1196,18 @@ msgstr ""
 msgid "Added new songs"
 msgstr ""
 
+#: src/window.rs:2697
+msgid "Memory Limit"
+msgstr ""
+
+#: src/window.rs:2659
+msgid "Automatic"
+msgstr ""
+
+#: src/window.rs:2714
+msgid "Custom ({} MB)"
+msgstr ""
+
 #. Translators: `{title}` and `{artist}` must be left
 #. untranslated; they will expand to the title and
 #. artist of the currently playing song, respectively

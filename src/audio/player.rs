@@ -611,6 +611,7 @@ impl AudioPlayer {
 
     pub fn clear_queue(&self) {
         self.stop();
+        memory::forget_recent_songs();
         self.state.set_current_song(None);
         self.queue.clear();
 
@@ -635,6 +636,10 @@ impl AudioPlayer {
         if !self.queue.remove_song(song) {
             return;
         }
+
+        // The song is no longer part of the queue: it must not keep one of the
+        // recent-play slots or its cached artwork alive.
+        memory::forget_played_song(song);
 
         if !was_current {
             // Removing a different track must not interrupt playback.

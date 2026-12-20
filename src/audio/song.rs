@@ -222,6 +222,27 @@ impl SongData {
         Some(cover.texture().clone())
     }
 
+    /// Drops the cached palette and temporary cover path. Song metadata and
+    /// the cover identifiers stay, so the artwork can be loaded again if the
+    /// song is played later.
+    pub fn clear_cached_data(&mut self) {
+        self.cover_palette = None;
+        self.embedded_cover_cache = None;
+    }
+
+    /// Paths used by the bounded thumbnail cache for this song's artwork.
+    pub fn thumbnail_paths(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        for path in [&self.cover_small_path, &self.cover_large_path] {
+            if let Some(path) = path {
+                if !paths.contains(path) {
+                    paths.push(path.clone());
+                }
+            }
+        }
+        paths
+    }
+
     pub fn cover_palette(&mut self) -> Option<Vec<gdk::RGBA>> {
         if self.cover_palette.is_none() {
             self.cover_palette = self.load_palette();
@@ -703,6 +724,17 @@ impl Song {
         self.imp().data.borrow_mut().cover_cache()
     }
 
+    /// Drops per-song cached artwork data while keeping all metadata needed
+    /// by the queue and the library.
+    pub fn clear_cached_data(&self) {
+        self.imp().data.borrow_mut().clear_cached_data();
+    }
+
+    /// Thumbnail cache paths associated with this song's artwork.
+    pub fn thumbnail_paths(&self) -> Vec<PathBuf> {
+        self.imp().data.borrow().thumbnail_paths()
+    }
+
     /// Size of the audio file on disk. The memory guard uses it to choose the
     /// playback budget.
     pub fn file_size(&self) -> u64 {
@@ -768,5 +800,47 @@ impl Display for Song {
             self.artist(),
             self.title()
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_cached_data_keeps_song_metadata() {
+        let mut data = SongData::default();
+        data.title = Some("Title".to_string());
+        data.artist = Some("Artist".to_string());
+        data.album = Some("Album".to_string());
+        data.track_number = 7;
+        data.disc_number = 2;
+        data.uuid = Some("uuid".to_string());
+        data.cover_uuid = Some("cover".to_string());
+        data.cover_palette = Some(vec![gdk::RGBA::new(1.0, 0.5, 0.25, 1.0)]);
+        data.embedded_cover_cache = Some("/tmp/cover.png".into());
+        data.cover_small_path = Some("/tmp/small.img".into());
+        data.cover_large_path = Some("/tmp/large.img".into());
+
+        assert_eq!(
+            data.thumbnail_paths(),
+            vec![
+                PathBuf::from("/tmp/small.img"),
+                PathBuf::from("/tmp/large.img")
+            ]
+        );
+
+        data.clear_cached_data();
+        assert!(data.cover_palette.is_none());
+        assert!(data.embedded_cover_cache.is_none());
+        assert_eq!(data.title(), Some("Title"));
+        assert_eq!(data.artist(), Some("Artist"));
+        assert_eq!(data.album(), Some("Album"));
+        assert_eq!(data.track_number(), 7);
+        assert_eq!(data.disc_number(), 2);
+        assert_eq!(data.uuid(), Some("uuid"));
+        assert_eq!(data.cover_uuid(), Some("cover"));
+        assert!(data.cover_small_path.is_some());
+        assert!(data.cover_large_path.is_some());
     }
 }

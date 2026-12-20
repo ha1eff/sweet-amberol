@@ -1446,5 +1446,17 @@ msgstr "{} МБ"
 msgid "{}×{} · {} · {}"
 msgstr "{}×{} · {} · {}"
 
+#: src/window.rs:2697
+msgid "Memory Limit"
+msgstr "Лимит памяти"
+
+#: src/window.rs:2659
+msgid "Automatic"
+msgstr "Автоматически"
+
+#: src/window.rs:2714
+msgid "Custom ({} MB)"
+msgstr "Своё ({} МБ)"
+
 #~ msgid "Select Songs in the Playlist"
 #~ msgstr "Выбрать песни в списке воспроизведения"

@@ -160,6 +160,20 @@ impl Queue {
         self.notify("n-songs");
     }
 
+    /// Appends a parsed chunk without sorting it. Loading a large queue uses
+    /// this so parsed songs do not have to stay in a temporary vector before
+    /// entering the queue; [`Self::sort_by_album_and_track`] is called once
+    /// when the load finishes.
+    pub fn add_songs_incremental(&self, songs: &[impl IsA<glib::Object>]) {
+        if songs.is_empty() {
+            return;
+        }
+        self.imp()
+            .store
+            .splice(self.imp().store.n_items(), 0, songs);
+        self.notify("n-songs");
+    }
+
     /// Keeps every album together and orders its tracks by the disc and track
     /// numbers from the file tags. Albums keep the order in which they first
     /// entered the queue, so queuing an album never reorders the queue.
@@ -471,5 +485,29 @@ impl Queue {
         }
 
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incremental_add_appends_chunks_in_order() {
+        let queue = Queue::default();
+        let first_chunk = [Song::default(), Song::default()];
+        let second_chunk = [Song::default()];
+        queue.add_songs_incremental(&first_chunk);
+        queue.add_songs_incremental(&second_chunk);
+
+        assert_eq!(queue.n_songs(), 3);
+        assert_eq!(queue.song_at(0).unwrap(), first_chunk[0]);
+        assert_eq!(queue.song_at(1).unwrap(), first_chunk[1]);
+        assert_eq!(queue.song_at(2).unwrap(), second_chunk[0]);
+
+        // Empty chunks are a no-op.
+        let empty: [Song; 0] = [];
+        queue.add_songs_incremental(&empty);
+        assert_eq!(queue.n_songs(), 3);
     }
 }

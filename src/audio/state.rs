@@ -170,6 +170,9 @@ impl PlayerState {
         // to 100 MiB the whole player may use 150 MiB, larger files get their
         // size plus 50 MiB for artwork and other data.
         let file_size = song.as_ref().map(Song::file_size).unwrap_or(0);
+        if let Some(song) = song.as_ref() {
+            memory::remember_played_song(song);
+        }
         self.imp().current_song.replace(song);
         memory::set_current_playback_size(file_size);
         self.imp().position.replace(0);

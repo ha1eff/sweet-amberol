@@ -351,3 +351,7 @@ popover.album-context-menu label.album-context-confirm-label {
 popover.album-limit-popover > contents {
   padding: 0;
 }
+
+popover.memory-limit-popover > contents {
+  padding: 0;
+}

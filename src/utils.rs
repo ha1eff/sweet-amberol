@@ -221,6 +221,14 @@ pub const PLAYBACK_LARGE_FILE_BYTES: u64 = 100 * 1024 * 1024;
 pub const PLAYBACK_MEMORY_LIMIT_BYTES: u64 = 150 * 1024 * 1024;
 pub const PLAYBACK_EXTRA_MEMORY_BYTES: u64 = 50 * 1024 * 1024;
 
+/// Presets offered in the Memory Limit menu, in MiB. Automatic mode (stored
+/// as zero) keeps the track-size based limit above.
+pub const MEMORY_LIMIT_PRESETS_MB: [u32; 3] = [128, 256, 512];
+/// Smallest explicit limit, in MiB.
+pub const MEMORY_LIMIT_MIN_MB: u32 = 64;
+/// Largest explicit limit, in MiB.
+pub const MEMORY_LIMIT_MAX_MB: u32 = 65_536;
+
 /// The maximum amount of memory that a track of `file_size` bytes is allowed
 /// to use.
 pub fn playback_memory_limit(file_size: u64) -> u64 {

@@ -21,9 +21,10 @@ use log::debug;
 use crate::{
     album::Album,
     audio::{
-        clear_thumbnail_cache,
+        clamp_memory_limit_mib, clear_thumbnail_cache, forget_thumbnail, reclaim,
+        set_configured_memory_limit_mib,
         tag_writer::{self, CoverTagChange},
-        forget_thumbnail, reclaim, AudioPlayer, CoverCache, RepeatMode, ReplayGainMode, Song,
+        AudioPlayer, CoverCache, RepeatMode, ReplayGainMode, Song,
     },
     config::APPLICATION_ID,
     drag_overlay::DragOverlay,
@@ -284,6 +285,8 @@ mod imp {
         pub library_history: RefCell<Vec<LibraryPage>>,
         pub album_limit_submenu: RefCell<Option<gio::Menu>>,
         pub album_limit_popover: RefCell<Option<gtk::Popover>>,
+        pub memory_limit_submenu: RefCell<Option<gio::Menu>>,
+        pub memory_limit_popover: RefCell<Option<gtk::Popover>>,
         pub cover_menu: RefCell<Option<gtk::Popover>>,
         pub library_monitors: RefCell<Vec<gio::FileMonitor>>,
         pub library_rescan_source: RefCell<Option<glib::SourceId>>,
@@ -534,6 +537,8 @@ mod imp {
                 library_history: RefCell::default(),
                 album_limit_submenu: RefCell::default(),
                 album_limit_popover: RefCell::default(),
+                memory_limit_submenu: RefCell::default(),
+                memory_limit_popover: RefCell::default(),
                 cover_menu: RefCell::default(),
                 library_monitors: RefCell::default(),
                 library_rescan_source: RefCell::default(),
@@ -949,6 +954,32 @@ impl Window {
             .settings
             .int("album-limit-custom")
             .clamp(1, 10_000) as u32
+    }
+
+    fn memory_limit(&self) -> u32 {
+        let raw = self.imp().settings.int("memory-limit");
+        if raw <= 0 {
+            0
+        } else {
+            clamp_memory_limit_mib(raw as u32)
+        }
+    }
+
+    fn custom_memory_limit(&self) -> u32 {
+        self.imp().settings.int("memory-limit-custom").clamp(
+            utils::MEMORY_LIMIT_MIN_MB as i32,
+            utils::MEMORY_LIMIT_MAX_MB as i32,
+        ) as u32
+    }
+
+    fn memory_limit_state(limit: u32) -> String {
+        if limit == 0 {
+            "auto".to_string()
+        } else if utils::MEMORY_LIMIT_PRESETS_MB.contains(&limit) {
+            limit.to_string()
+        } else {
+            "custom".to_string()
+        }
     }
 
     fn prepare_library_page(&self, page: LibraryPage) -> Vec<Album> {
@@ -2312,6 +2343,65 @@ impl Window {
         self.add_action(&album_limit_action);
         self.setup_album_limit_menu();
 
+        let memory_limit = self.memory_limit();
+        let memory_limit_state = Self::memory_limit_state(memory_limit);
+        let memory_limit_action = gio::SimpleAction::new_stateful(
+            "memory-limit",
+            Some(glib::VariantTy::STRING),
+            &memory_limit_state.to_variant(),
+        );
+        memory_limit_action.connect_activate(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_, parameter| {
+                let Some(value) = parameter.and_then(|value| value.get::<String>()) else {
+                    return;
+                };
+
+                if value == "custom" {
+                    win.show_memory_limit_popover();
+                    return;
+                }
+
+                if value == "auto" {
+                    win.set_memory_limit(None, false);
+                    return;
+                }
+
+                let Ok(limit) = value.parse::<u32>() else {
+                    return;
+                };
+                win.set_memory_limit(Some(limit), false);
+            }
+        ));
+        self.add_action(&memory_limit_action);
+        self.setup_memory_limit_menu();
+        set_configured_memory_limit_mib(memory_limit);
+        self.sync_memory_limit_from_settings();
+
+        let settings = self.imp().settings.clone();
+        settings.connect_changed(
+            Some("memory-limit"),
+            clone!(
+                #[weak(rename_to = win)]
+                self,
+                move |_, _| {
+                    win.sync_memory_limit_from_settings();
+                }
+            ),
+        );
+        let settings = self.imp().settings.clone();
+        settings.connect_changed(
+            Some("memory-limit-custom"),
+            clone!(
+                #[weak(rename_to = win)]
+                self,
+                move |_, _| {
+                    win.sync_memory_limit_from_settings();
+                }
+            ),
+        );
+
         self.add_action_entries([
             gio::ActionEntry::builder("enable-recoloring")
                 .state(enable_recoloring.to_variant())
@@ -2551,6 +2641,238 @@ impl Window {
 
         self.imp()
             .album_limit_popover
+            .replace(Some(popover.clone()));
+        popover.popup();
+        entry.grab_focus();
+    }
+
+    fn setup_memory_limit_menu(&self) {
+        let menu_button = self.imp().playback_control.menu_button();
+        let Some(model) = menu_button.menu_model() else {
+            return;
+        };
+        let Ok(menu) = model.downcast::<gio::Menu>() else {
+            return;
+        };
+
+        let submenu = gio::Menu::new();
+        submenu.append(Some(&i18n("Automatic")), Some("win.memory-limit('auto')"));
+        for limit in utils::MEMORY_LIMIT_PRESETS_MB {
+            let label = i18n_f("{} MB", &[&limit.to_string()]);
+            submenu.append(Some(&label), Some(&format!("win.memory-limit('{limit}')")));
+        }
+        self.imp()
+            .memory_limit_submenu
+            .replace(Some(submenu.clone()));
+        self.update_memory_limit_menu_label();
+
+        let replaygain_section = (0..menu.n_items()).find_map(|index| {
+            let section = menu
+                .item_link(index, gio::MENU_LINK_SECTION)?
+                .downcast::<gio::Menu>()
+                .ok()?;
+
+            let has_replaygain = (0..section.n_items()).any(|item_index| {
+                section
+                    .item_link(item_index, "submenu")
+                    .map(|submenu| {
+                        (0..submenu.n_items()).any(|submenu_index| {
+                            submenu
+                                .item_attribute_value(submenu_index, "action", None)
+                                .and_then(|action| action.get::<String>())
+                                .map(|action| action == "win.replaygain")
+                                .unwrap_or(false)
+                        })
+                    })
+                    .unwrap_or(false)
+            });
+
+            has_replaygain.then_some(section)
+        });
+
+        if let Some(section) = replaygain_section {
+            // Album Count was inserted at position 0 just before this call;
+            // keep Memory Limit right next to it in the same section.
+            let position = if section.n_items() > 0 { 1 } else { 0 };
+            section.insert_submenu(position, Some(&i18n("Memory Limit")), &submenu);
+        } else {
+            menu.append_submenu(Some(&i18n("Memory Limit")), &submenu);
+        }
+    }
+
+    fn update_memory_limit_menu_label(&self) {
+        let Some(submenu) = self.imp().memory_limit_submenu.borrow().clone() else {
+            return;
+        };
+
+        let static_items = 1 + utils::MEMORY_LIMIT_PRESETS_MB.len() as i32;
+        while submenu.n_items() > static_items {
+            submenu.remove(static_items);
+        }
+
+        let custom = self.custom_memory_limit();
+        let label = i18n_f("Custom ({} MB)", &[&custom.to_string()]);
+        submenu.append(Some(&label), Some("win.memory-limit('custom')"));
+    }
+
+    fn update_memory_limit_action_state(&self, limit: u32, custom: bool) {
+        if let Some(action) = self
+            .lookup_action("memory-limit")
+            .and_then(|action| action.downcast::<gio::SimpleAction>().ok())
+        {
+            let state = if custom && limit > 0 {
+                "custom".to_string()
+            } else {
+                Self::memory_limit_state(limit)
+            };
+            action.set_state(&state.to_variant());
+        }
+    }
+
+    fn sync_memory_limit_from_settings(&self) {
+        let settings = &self.imp().settings;
+
+        let raw_limit = settings.int("memory-limit");
+        let limit = if raw_limit <= 0 {
+            0
+        } else {
+            clamp_memory_limit_mib(raw_limit as u32)
+        };
+        if raw_limit != limit as i32 {
+            settings.set_int("memory-limit", limit as i32).ok();
+        }
+
+        let raw_custom = settings.int("memory-limit-custom");
+        let custom = raw_custom.clamp(
+            utils::MEMORY_LIMIT_MIN_MB as i32,
+            utils::MEMORY_LIMIT_MAX_MB as i32,
+        );
+        if raw_custom != custom {
+            settings.set_int("memory-limit-custom", custom).ok();
+        }
+
+        set_configured_memory_limit_mib(limit);
+        self.update_memory_limit_menu_label();
+        self.update_memory_limit_action_state(limit, false);
+    }
+
+    fn set_memory_limit(&self, limit_mib: Option<u32>, custom: bool) {
+        let raw = limit_mib.unwrap_or(0);
+        let limit = if raw == 0 {
+            0
+        } else {
+            clamp_memory_limit_mib(raw)
+        };
+        let settings = &self.imp().settings;
+        settings
+            .set_int("memory-limit", limit as i32)
+            .expect("Unable to store memory-limit setting");
+        if custom && limit > 0 {
+            settings
+                .set_int("memory-limit-custom", limit as i32)
+                .expect("Unable to store memory-limit-custom setting");
+        }
+        set_configured_memory_limit_mib(limit);
+        self.update_memory_limit_menu_label();
+        self.update_memory_limit_action_state(limit, custom);
+    }
+
+    fn show_memory_limit_popover(&self) {
+        let menu_button = self.imp().playback_control.menu_button();
+        let existing = self.imp().memory_limit_popover.borrow_mut().take();
+        if let Some(popover) = existing {
+            popover.popdown();
+            if popover.parent().is_some() {
+                popover.unparent();
+            }
+        }
+
+        let popover = gtk::Popover::new();
+        popover.add_css_class("memory-limit-popover");
+        popover.set_parent(&menu_button);
+        popover.set_has_arrow(true);
+
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        content.set_margin_top(6);
+        content.set_margin_bottom(6);
+        content.set_margin_start(6);
+        content.set_margin_end(6);
+
+        let entry = gtk::Entry::new();
+        entry.set_width_chars(6);
+        entry.set_input_purpose(gtk::InputPurpose::Digits);
+        entry.set_text(&self.custom_memory_limit().to_string());
+        content.append(&entry);
+
+        let confirm = gtk::Button::from_icon_name("object-select-symbolic");
+        confirm.add_css_class("flat");
+        confirm.set_tooltip_text(Some(&i18n("Apply")));
+        confirm.update_property(&[gtk::accessible::Property::Label(&i18n("Apply"))]);
+        content.append(&confirm);
+
+        popover.set_child(Some(&content));
+
+        let commit = clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[weak]
+            popover,
+            #[weak]
+            entry,
+            move || {
+                let Ok(limit) = entry.text().trim().parse::<u32>() else {
+                    entry.add_css_class("error");
+                    return;
+                };
+                if !(utils::MEMORY_LIMIT_MIN_MB..=utils::MEMORY_LIMIT_MAX_MB).contains(&limit) {
+                    entry.add_css_class("error");
+                    return;
+                }
+                win.set_memory_limit(Some(limit), true);
+                popover.popdown();
+            }
+        );
+        confirm.connect_clicked(clone!(
+            #[strong]
+            commit,
+            move |_| commit()
+        ));
+        entry.connect_activate(clone!(
+            #[strong]
+            commit,
+            move |_| commit()
+        ));
+        entry.connect_changed(clone!(
+            #[weak]
+            entry,
+            move |_| entry.remove_css_class("error")
+        ));
+
+        popover.connect_closed(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[weak]
+            popover,
+            move |_| {
+                // A replacement popover may already be stored by the time an
+                // old one finishes closing; only clear our own slot.
+                let is_current = win
+                    .imp()
+                    .memory_limit_popover
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|current| current == &popover);
+                if is_current {
+                    win.imp().memory_limit_popover.borrow_mut().take();
+                }
+                if popover.parent().is_some() {
+                    popover.unparent();
+                }
+            }
+        ));
+
+        self.imp()
+            .memory_limit_popover
             .replace(Some(popover.clone()));
         popover.popup();
         entry.grab_focus();
@@ -2921,6 +3243,11 @@ impl Window {
             total: total.clone(),
         }));
 
+        let queue_was_empty = self
+            .player()
+            .is_some_and(|player| player.queue().is_empty());
+        const QUEUE_INSERT_CHUNK: usize = 64;
+
         let mut known_keys: HashSet<String> = HashSet::new();
         if let Some(player) = self.player() {
             let queue = player.queue();
@@ -2934,7 +3261,8 @@ impl Window {
             }
         }
 
-        let mut songs = Vec::new();
+        let mut chunk: Vec<Song> = Vec::with_capacity(QUEUE_INSERT_CHUNK);
+        let mut added: u32 = 0;
         let mut scanned: u32 = 0;
         let mut duplicates: u32 = 0;
 
@@ -2945,7 +3273,6 @@ impl Window {
             glib::ControlFlow::Break,
             move || {
                 if win.imp().queue_load_generation.get() != load_generation {
-                    win.imp().active_queue_load.replace(None);
                     return glib::ControlFlow::Break;
                 }
 
@@ -2973,7 +3300,17 @@ impl Window {
                             if let Some(uuid_key) = uuid_key {
                                 known_keys.insert(uuid_key);
                             }
-                            songs.push(song);
+                            chunk.push(song);
+                            // Insert parsed songs in bounded chunks instead of
+                            // keeping every `Song` in a temporary vector until
+                            // the whole load finishes.
+                            if chunk.len() >= QUEUE_INSERT_CHUNK {
+                                if let Some(player) = win.player() {
+                                    player.queue().add_songs_incremental(&chunk);
+                                }
+                                added += chunk.len() as u32;
+                                chunk.clear();
+                            }
                         }
                     }
                 }
@@ -2999,23 +3336,30 @@ impl Window {
                 win.action_set_enabled("queue.add-folder", true);
                 win.action_set_enabled("queue.clear", true);
 
-                if songs.is_empty() {
+                if !chunk.is_empty() {
+                    if let Some(player) = win.player() {
+                        player.queue().add_songs_incremental(&chunk);
+                    }
+                    added += chunk.len() as u32;
+                    chunk.clear();
+                }
+
+                if added == 0 {
                     win.imp().playlist_view.end_loading();
                     if duplicates == 0 {
                         win.add_toast(i18n("No songs found"));
                     }
                 } else if let Some(player) = win.player() {
                     let queue = player.queue();
-                    let was_empty = queue.is_empty();
+                    let was_empty = queue_was_empty;
 
                     win.imp().playlist_view.end_loading();
 
                     let pending_restore = win.imp().pending_restore.take();
 
-                    // Bulk add to avoid hammering the UI with list model updates.
-                    // The queue sorts every album by disc and track number from
-                    // the tags, so files opened in any order end up in order.
-                    queue.add_songs(&songs);
+                    // Chunks were appended as they were parsed; sort the whole
+                    // queue once so albums stay ordered by disc and track.
+                    queue.sort_by_album_and_track();
 
                     debug!(
                         "Queue was empty: {}, new size: {}",
@@ -3035,7 +3379,7 @@ impl Window {
 
                         if autoplay {
                             player.play();
-                        } else if songs.len() == 1 {
+                        } else if added == 1 {
                             // If the queue was empty, start playing the new song
                             // immediately; otherwise just report it once.
                             if was_empty {
@@ -3044,7 +3388,7 @@ impl Window {
                                 win.queue_added_songs_toast(1);
                             }
                         } else {
-                            win.queue_added_songs_toast(songs.len() as u32);
+                            win.queue_added_songs_toast(added);
                         }
                     }
                 }

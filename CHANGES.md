@@ -6,9 +6,17 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Add a configurable memory limit with automatic cleanup, presets and a custom value
+- Keep per-song cached artwork data only for the last two played songs
+- Insert parsed queue songs in bounded chunks while loading
+
 ### Changed
 
+- Apply memory-limit changes made through GSettings while the player is running
+
 ### Fixed
+
+- Avoid GStreamer's playbin3 leaking embedded cover-art data across track changes
 
 ### Removed
 

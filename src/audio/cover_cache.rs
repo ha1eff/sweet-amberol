@@ -460,6 +460,13 @@ pub fn forget_thumbnail(path: &Path) {
     }
 }
 
+/// Drops one embedded-cover entry from the global cache.
+pub fn forget_cover(uuid: &str) {
+    if let Ok(mut cache) = CoverCache::global().lock() {
+        cache.remove_entry(uuid);
+    }
+}
+
 pub fn clear_thumbnail_cache() {
     if let Ok(mut cache) = THUMBNAILS.lock() {
         cache.entries.clear();
